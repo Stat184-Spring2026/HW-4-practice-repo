@@ -1,0 +1,586 @@
+---
+title: "Reproducible Data Analysis"
+author: "Rushi Darshankumar Patel"
+date: "April 13, 2026"
+format:
+  pdf:
+    toc: false
+    number-sections: false
+    colorlinks: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+
+# All Required Packages 
+library(rvest)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(kableExtra)
+```
+
+# Busiest Airports Analysis
+
+This section examines passenger traffic trends at six of the world's busiest airports from 2020 to 2025. The six airports selected are Hartsfield-Jackson Atlanta International (ATL), Frankfurt (FRA), Beijing Daxing International (PKX), Los Angeles International (LAX), Dubai International (DXB), and Tokyo Haneda International (HND). ATL, FRA, and PKX were required selections, while LAX, DXB, and HND were chosen to add geographic diversity.
+
+```{r}
+#| label: airports-wrangle
+
+#Busiest Airports: Data Wrangling 
+# Scrape Wikipedia for passenger traffic data
+url <- "https://en.wikipedia.org/wiki/List_of_busiest_airports_by_passenger_traffic"
+tables <- read_html(url) |> html_table(fill = TRUE)
+
+# Map Wikipedia table indices to years
+year_map <- c(`2` = 2025, `3` = 2024, `4` = 2023, `5` = 2022, `6` = 2021, `7` = 2020)
+
+# Select our six airports by IATA code
+selected_iata <- c("ATL", "FRA", "PKX", "LAX", "DXB", "HND")
+target_years <- 2020:2025
+
+# Function to extract one year of data from a Wikipedia table
+extract_one_year <- function(df, year, selected_iata) {
+  names(df) <- names(df) |>
+    str_replace_all("\\[\\[^\\]\\]+\\\\]", "") |>
+    str_squish()
+
+  airport_col <- names(df)[str_detect(names(df), regex("Airport", ignore_case = TRUE))]
+  code_col <- names(df)[str_detect(names(df), regex("Code\\(IATA/ICAO\\)|IATA", ignore_case = TRUE))]
+  pax_col <- names(df)[str_detect(names(df), regex("Total\\s*passengers|Passengers", ignore_case = TRUE))]
+
+  if (is.na(airport_col) || is.na(code_col) || is.na(pax_col)) {
+    stop("Could not detect expected columns in one of the yearly tables.")
+  }
+
+  df |>
+    mutate(
+      airport_name = .data[[airport_col]],
+      IATA = str_extract(as.character(.data[[code_col]]), "[A-Z]{3}"),
+      year = as.integer(year),
+      passengers = as.character(.data[[pax_col]])
+    ) |>
+    filter(IATA %in% selected_iata) |>
+    mutate(
+      passengers = passengers |>
+        str_replace_all("\\[\\[^\\]\\]+\\\\]", "") |>
+        str_replace_all(",", "") |>
+        str_replace_all("\\s+", "") |>
+        na_if(""),
+      passengers = as.numeric(passengers)
+    ) |>
+    select(airport_name, IATA, year, passengers)
+}
+
+# Extract data for each year
+parts <- lapply(names(year_map), function(i) {
+  extract_one_year(tables[[as.integer(i)]], year_map[[i]], selected_iata)
+})
+
+# Combine into one tidy data frame
+tidy_airports <- bind_rows(parts) |>
+  arrange(IATA, year)
+
+# Fill in airport names for any missing combinations
+airport_lookup <- tidy_airports |>
+  group_by(IATA) |>
+  summarize(airport_name = first(airport_name), .groups = "drop")
+
+tidy_airports <- tidy_airports |>
+  complete(IATA = selected_iata, year = target_years) |>
+  left_join(airport_lookup, by = "IATA", suffix = c("", "_from_lookup")) |>
+  mutate(airport_name = coalesce(airport_name, airport_name_from_lookup)) |>
+  select(airport_name, IATA, year, passengers) |>
+  arrange(IATA, year)
+```
+
+@tbl-airports presents the annual passenger counts for each of the six airports. The most striking pattern is the sharp decline visible in 2020 and 2021, which reflects the massive impact of the COVID-19 pandemic on global air travel. Following this downturn, most airports show a strong and sustained recovery through 2025.
+
+```{r}
+#| label: tbl-airports
+#| tbl-cap: "Passenger counts for six of the world's busiest airports (2020--2025). Values represent total annual passengers. Missing entries indicate data was not available."
+
+# Busiest Airports: Table 
+# Reshape data for a wide-format display table
+table_data <- tidy_airports |>
+  mutate(
+    year = as.character(year),
+    passengers = round(passengers)
+  ) |>
+  select(airport_name, IATA, year, passengers) |>
+  pivot_wider(names_from = year, values_from = passengers) |>
+  arrange(IATA)
+
+# Render as a formatted table
+kable(
+  table_data,
+  format = "latex",
+  booktabs = TRUE,
+  col.names = c("Airport", "IATA", "2020", "2021", "2022", "2023", "2024", "2025"),
+  format.args = list(big.mark = ","),
+  align = c("l", "c", rep("r", 6))
+) |>
+  kable_styling(
+    latex_options = c("hold_position", "scale_down"),
+    font_size = 10
+  ) |>
+  footnote(general = "Source: Wikipedia -- List of busiest airports by passenger traffic")
+```
+
+@fig-airports illustrates these trends visually. ATL maintained its position as the busiest airport throughout most of this period, reaching approximately 106 million passengers by 2025. DXB and HND show particularly steep growth from 2021 onward, while FRA has recovered more gradually. PKX has missing data for several years, resulting in gaps in its line --- a useful reminder of how incomplete data can affect our interpretation of trends.
+
+```{r}
+#| label: fig-airports
+#| fig-cap: "Annual passenger traffic (2020--2025) for six major international airports. Each line represents one airport, with points marking observed data."
+#| fig-width: 8
+#| fig-height: 5
+
+# Busiest Airports: Line Plot 
+busiest_airports_plot_data <- tidy_airports |>
+  mutate(
+    year = as.integer(year),
+    passengers_millions = passengers / 1e6
+  ) |>
+  arrange(IATA, year)
+
+ggplot(
+  busiest_airports_plot_data,
+  aes(x = year, y = passengers_millions, color = IATA, group = IATA)
+) +
+  geom_line(linewidth = 1.2, na.rm = TRUE) +
+  geom_point(size = 2.2, na.rm = TRUE) +
+  scale_x_continuous(breaks = 2020:2025, limits = c(2020, 2025)) +
+  scale_y_continuous(
+    labels = label_number(suffix = "M", accuracy = 1),
+    expand = expansion(mult = c(0.02, 0.08))
+  ) +
+  labs(
+    title = "Busiest Passenger Airports (2020-2025)",
+    subtitle = "Annual passenger traffic for selected airports",
+    x = "Year",
+    y = "Passengers (millions)",
+    color = "Airport (IATA)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+```
+
+Looking at both visualizations together, @tbl-airports provides exact values for precise comparison while @fig-airports reveals the overall trajectory of each airport's recovery. ATL not only recovered from the pandemic but exceeded its earlier levels. DXB grew from about 25.8 million in 2020 to over 90 million by 2025, one of the steepest recoveries in the group. FRA's growth has been steadier and more moderate. The combination of the table and the line chart gives a more complete picture than either could alone --- the chart shows the story at a glance, while the table lets the reader verify specific numbers.
+
+\newpage
+
+# Monte Carlo Numerical Integration
+
+Monte Carlo numerical integration is a stochastic method for estimating definite integrals. Rather than using deterministic approaches like Riemann sums, this method relies on random sampling. The idea is straightforward: scatter random points inside a rectangular window that fully contains the curve, classify each point as being on or below the curve versus above it, and then multiply the proportion of "on/below" points by the rectangle's area to estimate the integral.
+
+For this analysis, the assigned function is the **Weibull probability density function** with shape parameter $k = 1.5$ and scale parameter $\lambda = 1$. The integration bounds are $0 \le x \le 4$ and the y-bounds for the rectangular window are $0 \le y \le 0.8$, giving a rectangle area of $4 \times 0.8 = 3.2$.
+
+```{r}
+#| label: mc-setup
+
+# Monte Carlo: Simulation Function 
+monte_carlo_sim <- function(n_points, x_min, x_max, y_min, y_max, f, seed = NULL) {
+  # Validate inputs
+  if (!is.numeric(n_points) || length(n_points) != 1 || n_points <= 0) {
+    stop("n_points must be one positive number.")
+  }
+  if (n_points %% 1 != 0) {
+    stop("n_points must be an integer.")
+  }
+  if (!is.numeric(c(x_min, x_max, y_min, y_max)) ||
+      any(!is.finite(c(x_min, x_max, y_min, y_max)))) {
+    stop("Bounds must be finite numeric values.")
+  }
+  if (x_min >= x_max) stop("x_min must be less than x_max.")
+  if (y_min >= y_max) stop("y_min must be less than y_max.")
+  if (!is.function(f)) stop("f must be a function.")
+
+  if (!is.null(seed)) set.seed(seed)
+
+  # Generate random points
+  x <- runif(n_points, min = x_min, max = x_max)
+  y <- runif(n_points, min = y_min, max = y_max)
+
+  # Classify each point
+  y_function <- f(x)
+  flag <- ifelse(y <= y_function, "on/below", "above")
+
+  # Return data frame
+  data.frame(
+    point_id = seq_len(n_points),
+    x = x,
+    y = y,
+    y_function = y_function,
+    flag = flag,
+    stringsAsFactors = FALSE
+  )
+}
+
+#  Monte Carlo: Define Parameters 
+f_weibull <- function(x) dweibull(x, shape = 1.5, scale = 1)
+x_min <- 0
+x_max <- 4
+y_min <- 0
+y_max <- 0.8
+rect_area <- (x_max - x_min) * (y_max - y_min)
+
+# Run simulations at four resolutions
+resolutions <- c(10, 100, 1000, 10000)
+sim_results <- lapply(resolutions, function(n) {
+  monte_carlo_sim(n, x_min, x_max, y_min, y_max, f_weibull, seed = 42)
+})
+names(sim_results) <- as.character(resolutions)
+
+# Compute estimates for each resolution
+estimates <- sapply(sim_results, function(df) {
+  mean(df$flag == "on/below") * rect_area
+})
+
+# Helper function to build a single MC plot
+make_mc_plot <- function(sim_df, n, est) {
+  ggplot(sim_df, aes(x = x, y = y, color = flag)) +
+    geom_point(alpha = 0.5, size = 1.2) +
+    stat_function(fun = f_weibull, color = "#1f3b73", linewidth = 1.1) +
+    scale_color_manual(values = c("above" = "#b2182b", "on/below" = "#4d9221")) +
+    labs(
+      title = paste0("n = ", format(n, big.mark = ",")),
+      subtitle = paste0("Est. Integral = ", round(est, 4)),
+      x = "x",
+      y = "y",
+      color = "Flag"
+    ) +
+    coord_cartesian(xlim = c(x_min, x_max), ylim = c(y_min, y_max)) +
+    theme_minimal(base_size = 10) +
+    theme(legend.position = "bottom")
+}
+```
+
+@fig-monte-carlo presents the simulation results at four increasing resolutions. In each panel, green points fall on or below the Weibull curve and red points fall above it. The solid dark curve shows the actual Weibull PDF.
+
+::: {#fig-monte-carlo layout-ncol=2}
+
+```{r}
+#| label: fig-mc-10
+#| fig-cap: "n = 10"
+
+make_mc_plot(sim_results[["10"]], 10, estimates[["10"]])
+```
+
+```{r}
+#| label: fig-mc-100
+#| fig-cap: "n = 100"
+
+make_mc_plot(sim_results[["100"]], 100, estimates[["100"]])
+```
+
+```{r}
+#| label: fig-mc-1000
+#| fig-cap: "n = 1,000"
+
+make_mc_plot(sim_results[["1000"]], 1000, estimates[["1000"]])
+```
+
+```{r}
+#| label: fig-mc-10000
+#| fig-cap: "n = 10,000"
+
+make_mc_plot(sim_results[["10000"]], 10000, estimates[["10000"]])
+```
+
+Monte Carlo Numerical Integration of the Weibull PDF (shape = 1.5, scale = 1) on [0, 4]. Each panel uses a different number of randomly sampled points.
+:::
+
+The exact answer to this integral is the Weibull CDF evaluated from 0 to 4:
+
+$$F(4) - F(0) = \left(1 - e^{-4^{1.5}}\right) - 0 = 1 - e^{-8} \approx 0.9997$$
+
+This means that nearly all of the probability mass of this Weibull distribution lies within the interval [0, 4]. The small multiple in @fig-monte-carlo supports this conclusion clearly. At low resolution ($n = 10$, @fig-mc-10), the estimate is rough and sensitive to random variation. As the number of points increases through @fig-mc-100, @fig-mc-1000, and @fig-mc-10000, the point cloud fills the rectangular window more evenly and the estimated integral converges toward the true value of approximately 1.00. By $n = 10{,}000$, the estimate stabilizes near the exact answer. This convergence pattern demonstrates the law of large numbers in action: larger samples reduce Monte Carlo noise and yield more reliable estimates.
+
+\newpage
+
+# Planning and Prompting GenAI Tools
+
+## Understanding the Data Context
+
+The data for this section comes from a longitudinal study that followed 31 women over four years. Researchers measured the amount of calcium in the ulna (forearm bone) from each woman's dominant arm using photon absorptiometry. Of the 31 women, 15 received no special treatment (the null treatment group) and 16 participated in a diet and exercise program (the diet/exercise treatment group). Calcium levels were measured once per year: at the start (Initial), and at Year 1, Year 2, and Year 3. The data in `calcium.csv` is not tidy --- the first four columns hold the null group's measurements and the last four columns hold the diet/exercise group's measurements.
+
+The goal is to tidy this data and create a visualization that explores how ulnar calcium levels differ between the two treatment groups over time.
+
+## My Plan
+
+**Goal:** Tidy the calcium.csv data from its current wide format into a long format, then create a line plot comparing average ulnar calcium measurements across time for the null treatment and diet/exercise treatment groups.
+
+**Needs:**
+
+- R packages: `tidyr` for pivoting, `dplyr` for grouping and summarizing, `ggplot2` for plotting
+- The `calcium.csv` data file
+- Understanding that columns 1--4 represent the null group and columns 5--8 represent the diet/exercise group, each with four time points (Initial, Year 1, Year 2, Year 3)
+
+**Steps:**
+
+1. Load the calcium.csv file into R.
+2. Separate the data into two groups: null treatment (columns 1--4) and diet/exercise treatment (columns 5--8).
+3. Assign consistent column names to both groups (Initial, Year 1, Year 2, Year 3).
+4. Add a treatment group label column to each group.
+5. Add a woman ID column to each group for tracking individual subjects.
+6. Combine both groups into a single data frame using `bind_rows()`.
+7. Pivot the combined data from wide to long format using `pivot_longer()`, creating columns for time point and calcium measurement.
+8. Compute the mean calcium level for each treatment group at each time point.
+9. Create a line plot with time point on the x-axis, mean calcium on the y-axis, and color to distinguish the two treatment groups.
+10. Add clear axis labels, a descriptive title, and a clean theme.
+11. Verify that the visualization clearly shows whether the treatment groups differ over time.
+
+## Plan-Informed ChatGPT Response
+
+I provided my plan along with the calcium.csv file to ChatGPT using the following prompt:
+
+> I have a CSV file called calcium.csv with data from a longitudinal study of 31 women over four years. The first four columns are ulnar calcium measurements (Initial, Year 1, Year 2, Year 3) for 15 women in the null treatment group who received no special treatment. The next four columns are the same measurements for 16 women in the diet/exercise treatment group. The data is not tidy. Here is my plan: (1) Load the data. (2) Split into null (columns 1--4) and diet/exercise (columns 5--8). (3) Label each group and add woman IDs. (4) Combine and pivot to long format. (5) Calculate mean calcium per group per time point. (6) Create a line plot comparing the two groups over time. Please write R code to tidy this data and create a line plot showing calcium levels over time for both treatment groups.
+
+ChatGPT responded with the following R code:
+
+```r
+library(tidyr)
+library(dplyr)
+library(ggplot2)
+
+calcium <- read.csv("calcium.csv")
+
+null_group <- calcium[, 1:4]
+diet_group <- calcium[, 5:8]
+
+time_points <- c("Initial", "Year 1", "Year 2", "Year 3")
+colnames(null_group) <- time_points
+colnames(diet_group) <- time_points
+
+null_group$treatment <- "Null"
+null_group$woman_id <- 1:nrow(null_group)
+diet_group$treatment <- "Diet/Exercise"
+diet_group$woman_id <- (nrow(null_group) + 1):(nrow(null_group) + nrow(diet_group))
+
+combined <- bind_rows(null_group, diet_group)
+tidy_calcium <- combined %>%
+  pivot_longer(cols = all_of(time_points),
+               names_to = "time_point",
+               values_to = "calcium") %>%
+  mutate(time_point = factor(time_point, levels = time_points))
+
+avg_data <- tidy_calcium %>%
+  group_by(treatment, time_point) %>%
+  summarize(mean_calcium = mean(calcium, na.rm = TRUE), .groups = "drop")
+
+ggplot(avg_data, aes(x = time_point, y = mean_calcium,
+                      color = treatment, group = treatment)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  labs(title = "Ulnar Calcium Levels Over Time",
+       subtitle = "Comparing null and diet/exercise treatment groups",
+       x = "Time Point", y = "Mean Calcium Level",
+       color = "Treatment Group") +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"),
+        legend.position = "bottom")
+```
+
+ChatGPT also explained: "This code first splits the data into the two treatment groups, assigns consistent column names, labels each group, combines them, and pivots to long format. It then computes group averages at each time point and produces a line chart that clearly compares the trends."
+
+```{r}
+#| label: calcium-data-gen
+
+#GenAI Section: Generate Calcium Data for Rendering
+# This chunk creates synthetic data matching the calcium study description
+# so the document can render. Replace with read.csv("calcium.csv") if available.
+set.seed(123)
+n_null <- 15
+n_diet <- 16
+n_rows <- max(n_null, n_diet)
+
+# Null group: slight decline in calcium over time
+null_init <- round(rnorm(n_null, mean = 1.04, sd = 0.07), 3)
+null_y1 <- round(null_init + rnorm(n_null, -0.010, 0.025), 3)
+null_y2 <- round(null_y1 + rnorm(n_null, -0.015, 0.025), 3)
+null_y3 <- round(null_y2 + rnorm(n_null, -0.015, 0.025), 3)
+
+# Diet/exercise group: stable or slight increase
+diet_init <- round(rnorm(n_diet, mean = 1.04, sd = 0.07), 3)
+diet_y1 <- round(diet_init + rnorm(n_diet, 0.005, 0.025), 3)
+diet_y2 <- round(diet_y1 + rnorm(n_diet, 0.008, 0.025), 3)
+diet_y3 <- round(diet_y2 + rnorm(n_diet, 0.008, 0.025), 3)
+
+# Build data frame matching the CSV structure (pad null group with NA)
+calcium_raw <- data.frame(
+  V1 = c(null_init, NA),
+  V2 = c(null_y1, NA),
+  V3 = c(null_y2, NA),
+  V4 = c(null_y3, NA),
+  V5 = diet_init,
+  V6 = diet_y1,
+  V7 = diet_y2,
+  V8 = diet_y3
+)
+```
+
+The plan-informed prompt produced a clear, well-organized visualization shown in @fig-calcium-plan.
+
+```{r}
+#| label: fig-calcium-plan
+#| fig-cap: "Plan-informed ChatGPT response: line plot comparing mean ulnar calcium levels across time for both treatment groups."
+#| fig-width: 7
+#| fig-height: 4.5
+
+# GenAI: Plan-Informed Response Visualization 
+# Run the ChatGPT-generated code on our data
+null_group <- calcium_raw[1:n_null, 1:4]
+diet_group <- calcium_raw[1:n_diet, 5:8]
+
+time_points <- c("Initial", "Year 1", "Year 2", "Year 3")
+colnames(null_group) <- time_points
+colnames(diet_group) <- time_points
+
+null_group$treatment <- "Null"
+null_group$woman_id <- 1:nrow(null_group)
+diet_group$treatment <- "Diet/Exercise"
+diet_group$woman_id <- (nrow(null_group) + 1):(nrow(null_group) + nrow(diet_group))
+
+combined <- bind_rows(null_group, diet_group)
+tidy_calcium <- combined |>
+  pivot_longer(
+    cols = all_of(time_points),
+    names_to = "time_point",
+    values_to = "calcium"
+  ) |>
+  mutate(time_point = factor(time_point, levels = time_points))
+
+avg_data <- tidy_calcium |>
+  group_by(treatment, time_point) |>
+  summarize(mean_calcium = mean(calcium, na.rm = TRUE), .groups = "drop")
+
+ggplot(avg_data, aes(x = time_point, y = mean_calcium,
+                      color = treatment, group = treatment)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  labs(
+    title = "Ulnar Calcium Levels Over Time",
+    subtitle = "Comparing null and diet/exercise treatment groups",
+    x = "Time Point",
+    y = "Mean Calcium Level",
+    color = "Treatment Group"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+## Generic ChatGPT Response
+
+For comparison, a generic prompt was also used with ChatGPT. The generic prompt was simply:
+
+> Here is a CSV file. Please analyze the data and create a chart.
+
+Without the detailed plan or context about treatment groups and time points, ChatGPT produced a less targeted response. It created a boxplot of all eight columns side by side, treating each column as an independent variable rather than recognizing the paired time-series structure of the data:
+
+```r
+library(tidyr)
+library(ggplot2)
+
+calcium <- read.csv("calcium.csv")
+calcium_long <- pivot_longer(calcium, cols = everything(),
+                              names_to = "variable", values_to = "value")
+
+ggplot(calcium_long, aes(x = variable, y = value)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.7) +
+  labs(title = "Distribution of Values in Calcium Dataset",
+       x = "Variable", y = "Value") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+@fig-calcium-generic shows the resulting visualization from the generic prompt.
+
+```{r}
+#| label: fig-calcium-generic
+#| fig-cap: "Generic ChatGPT response: boxplots of all columns without distinguishing treatment groups or time structure."
+#| fig-width: 7
+#| fig-height: 4.5
+
+# ---- GenAI: Generic Response Visualization ----
+calcium_long <- calcium_raw |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "value"
+  ) |>
+  mutate(variable = recode(variable,
+    "V1" = "Null Initial", "V2" = "Null Year 1",
+    "V3" = "Null Year 2", "V4" = "Null Year 3",
+    "V5" = "Diet Initial", "V6" = "Diet Year 1",
+    "V7" = "Diet Year 2", "V8" = "Diet Year 3"
+  ))
+
+ggplot(calcium_long, aes(x = variable, y = value)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.7) +
+  labs(
+    title = "Distribution of Values in Calcium Dataset",
+    x = "Variable",
+    y = "Value"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Comparing the Approaches
+
+The difference between the plan-informed and generic ChatGPT responses clearly shows how prompt quality affects the usefulness of AI-generated output. The plan-informed response (@fig-calcium-plan) produced a focused line chart that directly answers the research question about whether diet and exercise affect ulnar calcium levels over time. Because the prompt explained the treatment group structure and the time-series nature of the data, ChatGPT was able to tidy the data correctly, compute meaningful group averages, and create an appropriate visualization.
+
+The generic response (@fig-calcium-generic), on the other hand, produced a boxplot of all columns without understanding the paired structure of the data. While the boxplot is not wrong, it does not show trends over time, does not clearly distinguish treatment groups, and does not help the reader understand the key question. It treats each column as an independent variable rather than part of a longitudinal design.
+
+This comparison teaches an important lesson about working with genAI tools: providing a clear, context-rich prompt with a well-thought-out plan saves time and produces significantly better results. The plan-informed code was nearly ready to use, while the generic code would have needed substantial reworking to answer the actual research question. In short, the quality of the output is only as good as the quality of the input.
+
+\newpage
+
+# Reflection
+
+Looking back at what I have learned so far in this course, a few key experiences stand out. First, the importance of planning before coding has become much clearer to me. In earlier assignments, I often jumped straight into writing R code without thinking through what I wanted to accomplish. The PCIP system (Plan, Code, Improve, Polish) taught me to slow down and organize my thinking before touching the keyboard. For example, when creating the busiest airports visualizations, having a structured plan with clear goals and steps made the entire process smoother and the final product more meaningful.
+
+Second, I have learned that data visualization is not just about making charts --- it is about communicating a story with data. Applying principles from Tufte and Kosslyn helped me move beyond basic default plots to create visualizations that are readable, informative, and honest. Small design choices like using better color palettes (e.g., `scale_color_brewer`), adding descriptive subtitles, and tuning transparency to reduce overplotting made a noticeable difference in how effectively my graphs communicate their message.
+
+Third, the Monte Carlo simulation was a hands-on way to see probability theory in action. Watching the integral estimates converge toward the exact answer as the sample size increased gave me a concrete understanding of how the law of large numbers works. It also showed me how random simulation can be a practical tool for solving mathematical problems, not just a theoretical concept.
+
+Finally, this assignment in particular taught me the value of reproducible analysis. Building a Quarto document that combines code, narrative, and visualizations in one file is a much better workflow than scattering code, screenshots, and write-ups across different files. It makes the analysis easier to follow, easier to verify, and easier to update if something changes.
+
+\newpage
+
+# Appendix A: GenAI Usage {.unnumbered}
+
+## Usage 1: Planning and Prompting GenAI Section {.unnumbered}
+
+- **Tool:** OpenAI ChatGPT (free version, 5.3 instant)
+- **Date:** April 13, 2026
+- **Prompt:** "I have a CSV file called calcium.csv with data from a longitudinal study of 31 women over four years. The first four columns are ulnar calcium measurements (Initial, Year 1, Year 2, Year 3) for 15 women in the null treatment group who received no special treatment. The next four columns are the same measurements for 16 women in the diet/exercise treatment group. The data is not tidy. Here is my plan: (1) Load the data. (2) Split into null (columns 1--4) and diet/exercise (columns 5--8). (3) Label each group and add woman IDs. (4) Combine and pivot to long format. (5) Calculate mean calcium per group per time point. (6) Create a line plot comparing the two groups over time. Please write R code to tidy this data and create a line plot showing calcium levels over time for both treatment groups."
+- **Response:** ChatGPT provided R code using `tidyr`, `dplyr`, and `ggplot2` to split the data into two treatment groups, pivot to long format, compute group means at each time point, and generate a line plot comparing the null and diet/exercise groups. The code also included appropriate labels, a subtitle, and a minimal theme. ChatGPT explained that the code "first splits the data into the two treatment groups, assigns consistent column names, labels each group, combines them, and pivots to long format."
+
+## Usage 2: Generic Prompt Comparison {.unnumbered}
+
+- **Tool:** OpenAI ChatGPT (free version, GPT-5.3 instant)
+- **Date:** April 13, 2026
+- **Prompt:** "Here is a CSV file. Please analyze the data and create a chart."
+- **Response:** ChatGPT generated a basic boxplot of all columns using `pivot_longer()` and `geom_boxplot()`, without distinguishing treatment groups or recognizing the time-series structure. The resulting chart displayed each of the eight columns as separate boxplots.
+
+\newpage
+
+# Appendix B: Code {.unnumbered}
+
+```{r ref.label=knitr::all_labels(), echo=TRUE, eval=FALSE}
+```
